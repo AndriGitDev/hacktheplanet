@@ -38,7 +38,15 @@ const banner = `
 
 func main() {
 	port := flag.Int("port", 8080, "HTTP server port")
+	check := flag.Bool("check-reporting", false, "Send one fixed diagnostic and exit without starting HTTP")
 	flag.Parse()
+	reporter := productionReporter()
+	if *check {
+		if reporter == nil || !checkReporting(reporter) {
+			os.Exit(1)
+		}
+		return
+	}
 
 	// Platforms like Railway/Coolify inject PORT.
 	if envPort := os.Getenv("PORT"); envPort != "" {
@@ -61,7 +69,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", *port),
-		Handler:           mux,
+		Handler:           reporter.observe(mux),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -83,6 +91,16 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	srv.Shutdown(shutdownCtx)
+}
+
+// This path is available only in the local command, never as an HTTP route.
+func checkReporting(reporter *diagnostics) (sent bool) {
+	defer func() {
+		if p := recover(); p != nil {
+			sent = reporter.report(p, "<delivery check>")
+		}
+	}()
+	panic(deliveryCheck{})
 }
 
 func withHeaders(next http.Handler) http.Handler {
