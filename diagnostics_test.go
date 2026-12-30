@@ -19,9 +19,9 @@ func configured(t *testing.T) *diagnostics {
 	t.Setenv("COOLIFY_BRANCH", "main")
 	t.Setenv("COOLIFY_ENVIRONMENT_NAME", "production")
 	t.Setenv("COOLIFY_FQDN", "htp.kastro.is")
-	t.Setenv("BUGSINK_TAILSCALE_IP", "100.100.10.11")
+	t.Setenv("BUGSINK_NETBIRD_TARGET", "errors.m.example.test@100.100.10.11")
 	t.Setenv("SOURCE_COMMIT", strings.Repeat("b", 40))
-	t.Setenv("BUGSINK_DSN", "https://"+strings.Repeat("a", 32)+"@tracker.example.ts.net/42")
+	t.Setenv("BUGSINK_DSN", "https://"+strings.Repeat("a", 32)+"@errors.m.example.test/42")
 	d := productionReporter()
 	if d == nil {
 		t.Fatal("valid diagnostic configuration refused")
@@ -31,7 +31,7 @@ func configured(t *testing.T) *diagnostics {
 func TestReportingIsolation(t *testing.T) {
 	for k, v := range map[string]string{
 		"COOLIFY_BRANCH": "pr-1", "COOLIFY_ENVIRONMENT_NAME": "preview", "COOLIFY_FQDN": "preview.example",
-		"BUGSINK_TAILSCALE_IP": "192.0.2.1", "BUGSINK_DSN": "disabled", "SOURCE_COMMIT": "unknown",
+		"BUGSINK_NETBIRD_TARGET": "errors.m.example.test@192.0.2.1", "BUGSINK_DSN": "disabled", "SOURCE_COMMIT": "unknown",
 	} {
 		configured(t)
 		t.Setenv(k, v)
@@ -40,16 +40,39 @@ func TestReportingIsolation(t *testing.T) {
 		}
 	}
 }
+func TestRejectMismatchedOrMalformedTarget(t *testing.T) {
+	for _, target := range []string{
+		"", "disabled", "100.100.10.11", "errors.m.other.test@100.100.10.11",
+		"errors.m.example.test@100.63.99.99", "errors.m.example.test@100.128.0.0",
+		"errors.m.example.test@100.100.10.11@else", "errors.m.example.test@127.0.0.1",
+		"errors.m.example.test@100.100.10.11.example", "errors.m.example.test@::ffff:100.100.10.11",
+	} {
+		configured(t)
+		t.Setenv("BUGSINK_NETBIRD_TARGET", target)
+		if productionReporter() != nil {
+			t.Errorf("unexpected target %q accepted", target)
+		}
+	}
+	for _, host := range []string{"tracker.example.ts.net", "errors.m.-bad.test", "errors.m.example", "errors.m.a..test", "errors.m.example.test."} {
+		configured(t)
+		t.Setenv("BUGSINK_NETBIRD_TARGET", host+"@100.100.10.11")
+		t.Setenv("BUGSINK_DSN", "https://"+strings.Repeat("a", 32)+"@"+host+"/42")
+		if productionReporter() != nil {
+			t.Errorf("unexpected gateway %q accepted", host)
+		}
+	}
+}
+
 func TestLocalDeliveryCheck(t *testing.T) {
 	d := configured(t)
 	tr := d.client.Transport.(*http.Transport)
-	if tr.TLSClientConfig.InsecureSkipVerify || tr.TLSClientConfig.ServerName != "tracker.example.ts.net" || tr.Proxy != nil || d.client.Timeout > 2*time.Second || d.client.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
+	if tr.TLSClientConfig.InsecureSkipVerify || tr.TLSClientConfig.ServerName != "errors.m.example.test" || tr.Proxy != nil || d.client.Timeout > 2*time.Second || d.client.CheckRedirect(nil, nil) != http.ErrUseLastResponse {
 		t.Fatal("private transport guard changed")
 	}
 	count := 0
 	d.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		count++
-		if r.Method != "POST" || r.URL.String() != "https://100.100.10.11/api/42/envelope/" || r.Host != "tracker.example.ts.net" || r.Header.Get("Content-Type") != "application/x-sentry-envelope" || r.Header.Get("X-Sentry-Auth") == "" {
+		if r.Method != "POST" || r.URL.String() != "https://100.100.10.11/api/42/envelope/" || r.Host != "errors.m.example.test" || r.Header.Get("Content-Type") != "application/x-sentry-envelope" || r.Header.Get("X-Sentry-Auth") == "" {
 			t.Fatal("unexpected envelope target")
 		}
 		data, _ := io.ReadAll(r.Body)
