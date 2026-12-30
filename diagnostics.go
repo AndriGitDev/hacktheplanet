@@ -26,10 +26,12 @@ import (
 var serverSource string
 
 var (
-	dsnPattern    = regexp.MustCompile(`^https://([a-f0-9]{32})@([a-z0-9-]+\.[a-z0-9-]+\.ts\.net)/([1-9][0-9]{0,9})$`)
+	dsnPattern    = regexp.MustCompile(`^https://([a-f0-9]{32})@(errors\.m\.[a-z0-9.-]{3,244})/([1-9][0-9]{0,9})$`)
 	commitPattern = regexp.MustCompile(`^[a-f0-9]{40}$`)
 	quoted        = regexp.MustCompile(`"(?:\\.|[^"\\])*"`)
-	tailnet       = netip.MustParsePrefix("100.64.0.0/10")
+	domainLabel   = regexp.MustCompile("^([a-z0-9]|[a-z0-9][a-z0-9-]{0,61}[a-z0-9])$")
+	domainSuffix  = regexp.MustCompile("^[a-z]{2,63}$")
+	sharedRange   = netip.MustParsePrefix("100.64.0.0/10")
 )
 
 type diagnostics struct {
@@ -40,15 +42,31 @@ type diagnostics struct {
 	remaining, pending           int
 }
 
+func validGateway(host string) bool {
+	labels := strings.Split(host, ".")
+	if len(labels) < 4 || !domainSuffix.MatchString(labels[len(labels)-1]) {
+		return false
+	}
+	for _, label := range labels {
+		if !domainLabel.MatchString(label) {
+			return false
+		}
+	}
+	return true
+}
+
 func productionReporter() *diagnostics {
 	if os.Getenv("COOLIFY_BRANCH") != "main" || os.Getenv("COOLIFY_ENVIRONMENT_NAME") != "production" ||
 		!slices.Contains(strings.Split(os.Getenv("COOLIFY_FQDN"), ","), "htp.kastro.is") {
 		return nil
 	}
 	release := os.Getenv("SOURCE_COMMIT")
-	ip, err := netip.ParseAddr(os.Getenv("BUGSINK_TAILSCALE_IP"))
+	// Dial the pinned NetBird address while authenticating the DSN hostname.
+	host, address, ok := strings.Cut(os.Getenv("BUGSINK_NETBIRD_TARGET"), "@")
+	ip, err := netip.ParseAddr(address)
 	parts := dsnPattern.FindStringSubmatch(os.Getenv("BUGSINK_DSN"))
-	if err != nil || !tailnet.Contains(ip) || parts == nil || !commitPattern.MatchString(release) {
+	if !ok || err != nil || !sharedRange.Contains(ip) || parts == nil ||
+		parts[2] != host || !validGateway(host) || !commitPattern.MatchString(release) {
 		return nil
 	}
 	return &diagnostics{
